@@ -1,0 +1,770 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SQL Server Transactions, Error Handling & Concurrency — Study Notes</title>
+<style>
+:root{--navy:#17365d;--blue:#286090;--ink:#263445;--muted:#64748b;--line:#dce5ef;--bg:#f3f6fb;--code:#172333;--link:#1769aa}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;font:16px/1.72 Arial,Helvetica,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:linear-gradient(135deg,#17365d,#245b86);color:#fff;padding:42px 20px;text-align:center}
+header h1{margin:0;font-size:clamp(27px,4vw,38px);line-height:1.2}
+header p{color:#d6e4f5;margin:12px auto 0;max-width:850px}
+.header-actions{margin-top:20px}
+button{border:0;border-radius:7px;padding:10px 17px;font-weight:700;cursor:pointer}
+.print-btn{background:#fff;color:var(--navy)}
+main{max-width:1050px;margin:28px auto;padding:0 18px 30px}
+.toc,.section{background:#fff;border-radius:11px;box-shadow:0 2px 12px rgba(20,45,75,.06);padding:25px;margin-bottom:22px}
+.toc h2,.section h2{color:var(--navy);margin:0 0 14px;border-bottom:2px solid #e3ebf5;padding-bottom:10px}
+.toc ol{columns:2;column-gap:35px;padding-left:22px;margin-bottom:0}
+.toc li{break-inside:avoid;margin:5px 0}
+a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}
+h3{color:var(--blue);margin:24px 0 8px;font-size:1.17rem}
+h4{color:#35516d;margin:18px 0 6px}
+p{margin:10px 0}
+ul,ol{padding-left:25px}
+li{margin:5px 0}
+pre{background:var(--code);color:#e5efff;padding:17px 19px;border-radius:8px;overflow-x:auto;font:13.5px/1.65 Consolas,Monaco,monospace;margin:14px 0}
+code{font-family:Consolas,Monaco,monospace}
+p code,li code,td code{background:#edf2f8;color:#a83242;padding:2px 5px;border-radius:4px;font-size:.92em}
+table{width:100%;border-collapse:collapse;margin:14px 0 18px;font-size:.95rem}
+th,td{border:1px solid var(--line);padding:10px 12px;text-align:left;vertical-align:top}
+th{background:#eaf1f9;color:var(--navy)}
+tr:nth-child(even){background:#f8fafc}
+.callout{padding:14px 16px;margin:17px 0;border-radius:6px;border-left:4px solid}
+.note{background:#eaf4ff;border-color:#3182ce}
+.warning{background:#fff4e5;border-color:#e6a23c}
+.good{background:#e9f7ef;border-color:#28a36a}
+.danger{background:#fff0f0;border-color:#d9534f}
+.small{color:var(--muted);font-size:.92rem}
+.pill{display:inline-block;background:#eaf1f9;color:#234b72;padding:2px 8px;border-radius:20px;font-size:.82rem;font-weight:bold}
+hr{border:0;border-top:1px solid var(--line);margin:22px 0}
+footer{text-align:center;padding:24px;color:#718096}
+@media(max-width:650px){.toc ol{columns:1}.toc,.section{padding:18px}table{display:block;overflow-x:auto}}
+@media print{
+ body{background:#fff;font-size:11pt}
+ header{background:#17365d!important;print-color-adjust:exact;-webkit-print-color-adjust:exact;padding:25px}
+ main{max-width:none;margin:12px auto;padding:0}
+ .toc,.section{box-shadow:none;border:1px solid #ddd;break-inside:auto;padding:18px;margin-bottom:14px}
+ pre,.callout,th{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+ button{display:none}
+ a{color:inherit;text-decoration:none}
+ h2,h3{break-after:avoid}
+ pre,table,.callout{break-inside:avoid}
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>SQL Server Transactions & Error Handling</h1>
+  <p>Study Notes · Transactions, savepoints, exceptions, isolation levels, deadlocks, Extended Events and DMVs</p>
+  <div class="header-actions"><button class="print-btn" onclick="window.print()">Print / Save as PDF</button></div>
+</header>
+<main>
+<nav class="toc" aria-label="Table of contents">
+<h2>Table of Contents</h2>
+<ol>
+<li><a href="#transaction">What is a transaction?</a></li>
+<li><a href="#trancount">Understanding @@TRANCOUNT</a></li>
+<li><a href="#begin-commit">BEGIN and COMMIT</a></li>
+<li><a href="#rollback">ROLLBACK</a></li>
+<li><a href="#savepoints">Savepoints</a></li>
+<li><a href="#error-basics">SQL Server errors and severity</a></li>
+<li><a href="#try-catch">TRY...CATCH</a></li>
+<li><a href="#error-functions">Error functions</a></li>
+<li><a href="#throw">THROW and RAISERROR</a></li>
+<li><a href="#transaction-errors">Transactions and error handling</a></li>
+<li><a href="#isolation">Isolation levels</a></li>
+<li><a href="#deadlocks">Deadlocks</a></li>
+<li><a href="#extended-events">Extended Events</a></li>
+<li><a href="#dmvs">DMVs and blocking investigation</a></li>
+<li><a href="#revision">Quick revision and interview points</a></li>
+</ol>
+</nav>
+
+<section class="section" id="transaction">
+<h2>1. What is a Transaction?</h2>
+<p>A transaction is a group of SQL statements treated as one logical unit of work. The statements are intended to succeed together or have their changes undone together.</p>
+<p>Changes made within a transaction can be made permanent with <code>COMMIT</code>, or undone with <code>ROLLBACK</code>.</p>
+<div class="callout note"><strong>Key concept:</strong> Transactions help maintain data consistency and reliability. They are especially important when multiple related changes must remain in sync.</div>
+<h3>Example: transferring money</h3>
+<p>A transfer requires two related updates: subtract money from one account and add it to another. If only one update succeeds, the data becomes inconsistent.</p>
+<pre><code>BEGIN TRANSACTION;
+
+UPDATE dbo.Accounts
+SET Balance = Balance - 100
+WHERE AccountId = 1;
+
+UPDATE dbo.Accounts
+SET Balance = Balance + 100
+WHERE AccountId = 2;
+
+COMMIT TRANSACTION;</code></pre>
+<p>In a production procedure, the updates should also be protected by error handling so that a failure does not leave a partial transfer.</p>
+<h3>ACID properties</h3>
+<table>
+<tr><th>Property</th><th>Meaning</th></tr>
+<tr><td><strong>Atomicity</strong></td><td>All operations in the transaction succeed as a unit, or the transaction's changes are rolled back.</td></tr>
+<tr><td><strong>Consistency</strong></td><td>A transaction should move the database from one valid state to another, preserving defined rules and constraints.</td></tr>
+<tr><td><strong>Isolation</strong></td><td>Concurrent transactions are controlled so they do not observe or interfere with one another in disallowed ways.</td></tr>
+<tr><td><strong>Durability</strong></td><td>Once committed, changes are durable, subject to the database's configured durability and recovery behavior.</td></tr>
+</table>
+</section>
+
+<section class="section" id="trancount">
+<h2>2. Understanding @@TRANCOUNT</h2>
+<p><code>@@TRANCOUNT</code> is a SQL Server system function that returns the number of active <em>BEGIN TRANSACTION</em> levels in the current session.</p>
+<pre><code>SELECT @@TRANCOUNT;</code></pre>
+<table>
+<tr><th>Statement</th><th>Effect on @@TRANCOUNT</th></tr>
+<tr><td><code>BEGIN TRANSACTION</code></td><td>Increments by 1.</td></tr>
+<tr><td><code>COMMIT TRANSACTION</code></td><td>Decrements by 1.</td></tr>
+<tr><td>Full <code>ROLLBACK TRANSACTION</code></td><td>Resets to 0.</td></tr>
+<tr><td><code>SAVE TRANSACTION</code></td><td>No change.</td></tr>
+<tr><td><code>ROLLBACK TRANSACTION savepoint_name</code></td><td>No change.</td></tr>
+</table>
+<div class="callout warning"><strong>Important:</strong> @@TRANCOUNT reports transaction nesting levels, not the number of independently manageable transactions. SQL Server does not provide true nested transactions.</div>
+</section>
+
+<section class="section" id="begin-commit">
+<h2>3. BEGIN TRANSACTION and COMMIT TRANSACTION</h2>
+<h3>BEGIN TRANSACTION</h3>
+<p><code>BEGIN TRANSACTION</code> starts a transaction and increments <code>@@TRANCOUNT</code>.</p>
+<pre><code>SELECT @@TRANCOUNT; -- 0
+
+BEGIN TRANSACTION;
+SELECT @@TRANCOUNT; -- 1
+
+BEGIN TRANSACTION;
+SELECT @@TRANCOUNT; -- 2</code></pre>
+<h3>COMMIT TRANSACTION</h3>
+<p><code>COMMIT TRANSACTION</code> decrements <code>@@TRANCOUNT</code> by one. The transaction's changes are not finally committed until the count reaches zero.</p>
+<pre><code>BEGIN TRANSACTION;
+BEGIN TRANSACTION;
+
+SELECT @@TRANCOUNT; -- 2
+
+COMMIT TRANSACTION;
+SELECT @@TRANCOUNT; -- 1
+
+COMMIT TRANSACTION;
+SELECT @@TRANCOUNT; -- 0</code></pre>
+<div class="callout good"><strong>Remember:</strong> In this nested-BEGIN pattern, only the outermost matching COMMIT (the one that takes @@TRANCOUNT to zero) commits the work.</div>
+<div class="callout note"><strong>Practical implication:</strong> A stored procedure that starts a transaction should be careful when it is called by another procedure that already has a transaction open. A simple extra COMMIT does not independently commit an inner transaction.</div>
+</section>
+
+<section class="section" id="rollback">
+<h2>4. ROLLBACK TRANSACTION</h2>
+<p>A full, unqualified <code>ROLLBACK TRANSACTION</code> undoes all uncommitted work in the active transaction and resets <code>@@TRANCOUNT</code> to zero, regardless of how many <code>BEGIN TRANSACTION</code> statements were issued.</p>
+<pre><code>BEGIN TRANSACTION;
+BEGIN TRANSACTION;
+
+SELECT @@TRANCOUNT; -- 2
+
+ROLLBACK TRANSACTION;
+
+SELECT @@TRANCOUNT; -- 0</code></pre>
+<div class="callout warning"><strong>Important:</strong> A full rollback does not merely undo the most recent BEGIN level. It rolls back the entire active transaction.</div>
+<p>After a full rollback, the session no longer has that transaction open. A later COMMIT cannot commit the rolled-back work.</p>
+</section>
+
+<section class="section" id="savepoints">
+<h2>5. Savepoints in SQL Server</h2>
+<p>SQL Server does not support true nested transactions. <code>SAVE TRANSACTION</code> creates a named savepoint inside an existing transaction. It is a rollback marker, not a separate transaction.</p>
+<h3>Create a savepoint</h3>
+<pre><code>BEGIN TRANSACTION;
+
+INSERT INTO dbo.Employees (EmployeeId, EmployeeName)
+VALUES (1, 'John');
+
+SAVE TRANSACTION tran1;
+
+INSERT INTO dbo.Employees (EmployeeId, EmployeeName)
+VALUES (2, 'Mike');
+
+ROLLBACK TRANSACTION tran1;
+
+COMMIT TRANSACTION;</code></pre>
+<h3>What happens?</h3>
+<ol>
+<li>A transaction begins.</li>
+<li>John is inserted.</li>
+<li>A savepoint named <code>tran1</code> is created.</li>
+<li>Mike is inserted.</li>
+<li>Rolling back to <code>tran1</code> undoes work after that savepoint.</li>
+<li>The outer transaction remains active and is committed.</li>
+</ol>
+<div class="callout good"><strong>Final result:</strong> John's insert is committed; Mike's insert is rolled back.</div>
+<h3>Savepoint rules</h3>
+<ul>
+<li><code>SAVE TRANSACTION</code> does not increment <code>@@TRANCOUNT</code>.</li>
+<li>A savepoint does not create a new transaction.</li>
+<li>You can roll back to a savepoint using <code>ROLLBACK TRANSACTION savepoint_name</code>.</li>
+<li>You cannot commit a savepoint. <code>COMMIT TRANSACTION tran1</code> is not a way to commit a savepoint.</li>
+<li>Rolling back to a savepoint keeps the transaction active and does not reset <code>@@TRANCOUNT</code>.</li>
+<li>Savepoints are not supported in distributed transactions.</li>
+<li>Rolling back to a savepoint does not necessarily release all locks acquired after the savepoint.</li>
+<li>Savepoint names are subject to SQL Server's identifier and collation behavior; only the first 32 characters are significant.</li>
+</ul>
+<h3>BEGIN TRANSACTION vs. SAVE TRANSACTION</h3>
+<table>
+<tr><th>Feature</th><th>BEGIN TRANSACTION</th><th>SAVE TRANSACTION</th></tr>
+<tr><td>Purpose</td><td>Starts a transaction / increments nesting count.</td><td>Creates a rollback marker in an existing transaction.</td></tr>
+<tr><td>Changes @@TRANCOUNT</td><td>Yes, +1.</td><td>No.</td></tr>
+<tr><td>Creates independent transaction</td><td>No; nested BEGIN statements are not independently manageable.</td><td>No.</td></tr>
+<tr><td>Can be committed</td><td>Yes, with COMMIT TRANSACTION.</td><td>No separate commit operation.</td></tr>
+<tr><td>Can be rolled back</td><td>Full rollback ends the whole transaction.</td><td>Rollback to savepoint undoes work after the marker.</td></tr>
+</table>
+</section>
+
+<section class="section" id="error-basics">
+<h2>6. Errors in SQL Server</h2>
+<p>SQL Server reports errors with information such as an error number, severity, state, message, and the line where the error occurred. Understanding the error helps determine whether the issue is in application logic, permissions, resources, connectivity, or the SQL Server environment.</p>
+<h3>Severity levels</h3>
+<p>SQL Server error severity levels range from 0 through 25. A useful high-level grouping is:</p>
+<table>
+<tr><th>Severity</th><th>General meaning</th></tr>
+<tr><td>0–10</td><td>Informational messages and warnings; generally not treated as errors by TRY...CATCH.</td></tr>
+<tr><td>11–16</td><td>Errors commonly associated with user/application code, invalid data, or statement execution.</td></tr>
+<tr><td>17–19</td><td>Resource or system conditions that may affect execution; severity 19 and above generally require special permissions to raise.</td></tr>
+<tr><td>20–25</td><td>Severe errors that can indicate a problem with a task, session, or SQL Server. Some can terminate the connection.</td></tr>
+</table>
+<div class="callout warning"><strong>Note:</strong> Severity is a broad indicator, not a complete diagnosis. Whether an error is caught by TRY...CATCH depends on how and where it occurs. Some compile errors, attentions, connection-terminating errors, and other conditions are not caught in the same execution scope.</div>
+<h3>Why extract error details?</h3>
+<ul>
+<li>Implement custom error-handling flows.</li>
+<li>Convert technical system messages into clearer messages for an application user.</li>
+<li>Log errors in a consistent format for troubleshooting and auditing.</li>
+<li>Preserve the original error details when an error is rethrown to a caller.</li>
+</ul>
+</section>
+
+<section class="section" id="try-catch">
+<h2>7. TRY...CATCH Error Handling</h2>
+<p><code>TRY...CATCH</code> provides structured error handling in T-SQL. SQL statements that may fail are placed in the <code>TRY</code> block. If a qualifying run-time error occurs, control transfers to the <code>CATCH</code> block.</p>
+<pre><code>BEGIN TRY
+    -- Statements that may produce an error
+    INSERT INTO dbo.Employees (EmployeeId, EmployeeName)
+    VALUES (1, 'John');
+
+    PRINT 'Insert completed successfully';
+END TRY
+BEGIN CATCH
+    PRINT 'An error occurred';
+    PRINT ERROR_MESSAGE();
+END CATCH;</code></pre>
+<h3>Control flow</h3>
+<ol>
+<li>SQL Server begins executing the TRY block.</li>
+<li>If the statements complete without a qualifying error, the CATCH block is skipped.</li>
+<li>If a qualifying run-time error occurs, execution transfers to CATCH.</li>
+<li>After CATCH finishes, execution continues after the TRY...CATCH construct, unless the code returns, rethrows, or otherwise changes control flow.</li>
+</ol>
+<div class="callout note"><strong>Important:</strong> TRY...CATCH is not a guarantee that every possible SQL Server error will be caught. For example, a client attention/cancel, a broken connection, or certain errors that prevent the batch or scope from continuing may bypass the CATCH block.</div>
+</section>
+
+<section class="section" id="error-functions">
+<h2>8. Error Functions</h2>
+<p>Inside a CATCH block, SQL Server provides functions that expose details about the error that caused control to enter CATCH.</p>
+<table>
+<tr><th>Function</th><th>Returns</th></tr>
+<tr><td><code>ERROR_NUMBER()</code></td><td>The error number.</td></tr>
+<tr><td><code>ERROR_STATE()</code></td><td>The error state, which can help identify the location or condition within SQL Server code that raised the error.</td></tr>
+<tr><td><code>ERROR_SEVERITY()</code></td><td>The severity level of the error.</td></tr>
+<tr><td><code>ERROR_LINE()</code></td><td>The line number where the error occurred.</td></tr>
+<tr><td><code>ERROR_MESSAGE()</code></td><td>The complete error message text.</td></tr>
+<tr><td><code>ERROR_PROCEDURE()</code></td><td>The name of the stored procedure or trigger where the error occurred; NULL when not applicable.</td></tr>
+</table>
+<h3>Capture and display error details</h3>
+<pre><code>BEGIN TRY
+    -- Example statement that may fail
+    SELECT 1 / 0;
+END TRY
+BEGIN CATCH
+    SELECT
+        ERROR_NUMBER()    AS ErrorNumber,
+        ERROR_STATE()     AS ErrorState,
+        ERROR_SEVERITY()  AS ErrorSeverity,
+        ERROR_LINE()      AS ErrorLine,
+        ERROR_PROCEDURE() AS ErrorProcedure,
+        ERROR_MESSAGE()   AS ErrorMessage;
+END CATCH;</code></pre>
+<div class="callout warning"><strong>Remember:</strong> These ERROR_* functions return information about the error being handled in the current CATCH scope. Outside a CATCH block, they return NULL.</div>
+<h3>Logging an error</h3>
+<p>A common pattern is to insert error details into a dedicated logging table. The table and its columns are application-specific.</p>
+<pre><code>BEGIN TRY
+    -- Business operation
+    UPDATE dbo.Accounts
+    SET Balance = Balance - 100
+    WHERE AccountId = 1;
+END TRY
+BEGIN CATCH
+    INSERT INTO dbo.ErrorLog
+        (ErrorNumber, ErrorSeverity, ErrorState,
+         ErrorProcedure, ErrorLine, ErrorMessage, LoggedAt)
+    VALUES
+        (ERROR_NUMBER(), ERROR_SEVERITY(), ERROR_STATE(),
+         ERROR_PROCEDURE(), ERROR_LINE(), ERROR_MESSAGE(), SYSDATETIME());
+
+    THROW;
+END CATCH;</code></pre>
+<p class="small">The example assumes dbo.ErrorLog exists and has matching columns. In a real system, decide whether logging should occur in the same transaction or through a separate mechanism; a rollback can undo a log insert made inside the transaction being rolled back.</p>
+</section>
+
+<section class="section" id="throw">
+<h2>9. THROW and RAISERROR</h2>
+<p>Both <code>THROW</code> and <code>RAISERROR</code> can raise an error and return control to an error handler or caller, but they are not interchangeable in every situation.</p>
+<h3>THROW</h3>
+<p>Use a parameterless <code>THROW;</code> inside a CATCH block to rethrow the original error while preserving its error information.</p>
+<pre><code>BEGIN TRY
+    SELECT 1 / 0;
+END TRY
+BEGIN CATCH
+    -- Log or perform cleanup here
+    THROW; -- Rethrows the original error
+END CATCH;</code></pre>
+<p>You can also raise a new error using a message, error number, and state. The error number for a new THROW must be 50000 or higher.</p>
+<pre><code>THROW 50001, 'The requested operation could not be completed.', 1;</code></pre>
+<h3>RAISERROR</h3>
+<p><code>RAISERROR</code> is an older mechanism for raising a user-defined error or formatting a message. It supports severity and state arguments and has options such as <code>WITH NOWAIT</code>.</p>
+<pre><code>RAISERROR('The requested operation failed.', 16, 1);</code></pre>
+<h3>Comparison</h3>
+<table>
+<tr><th>THROW</th><th>RAISERROR</th></tr>
+<tr><td>Generally preferred for new T-SQL error-handling code.</td><td>Legacy feature that remains available and is still encountered in existing systems.</td></tr>
+<tr><td>Parameterless THROW in CATCH rethrows the original error.</td><td>Does not provide the same simple original-error rethrow behavior.</td></tr>
+<tr><td>New errors use error number 50000 or higher.</td><td>Allows a severity to be specified by the caller.</td></tr>
+<tr><td>Honors SET XACT_ABORT.</td><td>Does not honor SET XACT_ABORT.</td></tr>
+</table>
+<div class="callout good"><strong>Practical guideline:</strong> Use <code>THROW;</code> when you want to rethrow the error caught by CATCH. Use a new <code>THROW number, message, state</code> when you need to raise a custom error. You may still encounter RAISERROR in older code.</div>
+</section>
+
+<section class="section" id="transaction-errors">
+<h2>10. Transactions and Error Handling</h2>
+<p>When a statement fails inside a transaction, the transaction may remain committable, become uncommittable, or be rolled back automatically, depending on the error and settings. Do not assume that every error automatically rolls back the entire transaction.</p>
+<h3>XACT_STATE()</h3>
+<p><code>XACT_STATE()</code> reports the state of the current transaction:</p>
+<table>
+<tr><th>Value</th><th>Meaning</th><th>What you can do</th></tr>
+<tr><td><code>1</code></td><td>A user transaction is active and committable.</td><td>You can commit it or roll it back.</td></tr>
+<tr><td><code>0</code></td><td>No active user transaction.</td><td>There is no active transaction to commit or roll back.</td></tr>
+<tr><td><code>-1</code></td><td>A user transaction is active but uncommittable (doomed).</td><td>You cannot commit it or write to it; you must perform a full rollback.</td></tr>
+</table>
+<p>This differs from <code>@@TRANCOUNT</code>: @@TRANCOUNT tells you the transaction nesting count, while XACT_STATE tells you whether a transaction exists and whether it can be committed.</p>
+<h3>Common TRY...CATCH transaction pattern</h3>
+<pre><code>SET XACT_ABORT ON;
+
+BEGIN TRY
+    BEGIN TRANSACTION;
+
+    UPDATE dbo.Accounts
+    SET Balance = Balance - 100
+    WHERE AccountId = 1;
+
+    UPDATE dbo.Accounts
+    SET Balance = Balance + 100
+    WHERE AccountId = 2;
+
+    COMMIT TRANSACTION;
+END TRY
+BEGIN CATCH
+    IF XACT_STATE() <> 0
+        ROLLBACK TRANSACTION;
+
+    -- Preserve and return the original error
+    THROW;
+END CATCH;</code></pre>
+<div class="callout note"><strong>Why check XACT_STATE()?</strong> It identifies whether an active transaction is committable. For a simple full-rollback guard, <code>IF @@TRANCOUNT &gt; 0 ROLLBACK</code> is also sufficient; XACT_STATE() is especially useful when deciding whether to commit or roll back to a savepoint.</div>
+<h3>SET XACT_ABORT</h3>
+<p><code>SET XACT_ABORT ON</code> tells SQL Server to terminate and roll back the current transaction for many run-time errors. It can help prevent a transaction from continuing after a statement fails.</p>
+<pre><code>SET XACT_ABORT ON;
+
+BEGIN TRY
+    BEGIN TRANSACTION;
+
+    -- Transactional statements go here
+
+    COMMIT TRANSACTION;
+END TRY
+BEGIN CATCH
+    IF XACT_STATE() <> 0
+        ROLLBACK TRANSACTION;
+
+    THROW;
+END CATCH;</code></pre>
+<ul>
+<li><code>SET XACT_ABORT ON</code> is often recommended for multi-statement data modification transactions.</li>
+<li>It does not mean every possible error is handled identically; compile errors and some other conditions have different behavior.</li>
+<li><code>THROW</code> honors XACT_ABORT; <code>RAISERROR</code> does not.</li>
+<li>For a stored procedure that may be called inside an existing transaction, consider transaction ownership and nesting carefully before unconditionally beginning, committing, or rolling back transactions.</li>
+</ul>
+<h3>Why can a transaction still be committable inside CATCH?</h3>
+<p>Entering a <code>CATCH</code> block does <strong>not</strong> automatically mean that the transaction is uncommittable. A run-time error transfers control to <code>CATCH</code>, but the effect of that error on the transaction depends on the error and settings such as <code>SET XACT_ABORT</code>.</p>
+<div class="callout note"><strong>Important distinction:</strong> An error occurred is not the same thing as the transaction is doomed. Use <code>XACT_STATE()</code> to find out which transaction state SQL Server is reporting.</div>
+<h4>Example A: An error occurs, but the transaction remains committable</h4>
+<p>With <code>XACT_ABORT OFF</code> (the default for many ordinary T-SQL sessions), a duplicate-key error commonly rolls back only the failing statement. The earlier update can remain part of a committable transaction.</p>
+<pre><code>SET XACT_ABORT OFF;
+
+BEGIN TRANSACTION;
+
+BEGIN TRY
+    -- This update succeeds.
+    UPDATE dbo.Customers
+    SET CustomerName = 'John'
+    WHERE CustomerID = 10;
+
+    -- Assume CustomerID 10 already exists.
+    -- This statement raises a duplicate-key error.
+    INSERT INTO dbo.Customers (CustomerID, CustomerName)
+    VALUES (10, 'Peter');
+
+    COMMIT TRANSACTION;
+END TRY
+BEGIN CATCH
+    SELECT
+        @@TRANCOUNT AS TranCount,
+        XACT_STATE() AS TransactionState;
+
+    -- In this scenario, the transaction commonly remains
+    -- active and committable: @@TRANCOUNT = 1, XACT_STATE() = 1.
+
+    -- This is technically allowed, but whether to commit
+    -- partial work is a business-logic decision.
+    IF XACT_STATE() = 1
+        COMMIT TRANSACTION;
+    ELSE IF XACT_STATE() = -1
+        ROLLBACK TRANSACTION;
+
+    THROW;
+END CATCH;</code></pre>
+<p>The important point is not that you should commit after every error. It is that SQL Server may leave the transaction committable, giving your error-handling code a choice: commit the work that succeeded, or roll it back.</p>
+<h4>Example B: XACT_ABORT ON can make a run-time error doom the transaction</h4>
+<pre><code>SET XACT_ABORT ON;
+
+BEGIN TRANSACTION;
+
+BEGIN TRY
+    UPDATE dbo.Customers
+    SET CustomerName = 'John'
+    WHERE CustomerID = 10;
+
+    -- Assume CustomerID 999999 does not exist and the
+    -- foreign key constraint rejects this insert.
+    INSERT INTO dbo.Orders (OrderID, CustomerID)
+    VALUES (500, 999999);
+
+    COMMIT TRANSACTION;
+END TRY
+BEGIN CATCH
+    SELECT
+        @@TRANCOUNT AS TranCount,
+        XACT_STATE() AS TransactionState;
+
+    -- For this kind of run-time constraint error with
+    -- XACT_ABORT ON, the transaction is typically doomed:
+    -- @@TRANCOUNT is nonzero and XACT_STATE() = -1.
+
+    IF XACT_STATE() &lt;&gt; 0
+        ROLLBACK TRANSACTION;
+
+    THROW;
+END CATCH;</code></pre>
+<p><code>SET XACT_ABORT ON</code> changes how many run-time errors affect a transaction, but it does not make every possible error behave identically. Do not assume that every error entering <code>CATCH</code> produces <code>XACT_STATE() = -1</code>.</p>
+<h3>When is @@TRANCOUNT enough, and when is XACT_STATE() useful?</h3>
+<p>If the only action you ever want in <code>CATCH</code> is a <strong>full rollback</strong>, checking <code>@@TRANCOUNT</code> is a valid approach:</p>
+<pre><code>BEGIN CATCH
+    IF @@TRANCOUNT &gt; 0
+        ROLLBACK TRANSACTION;
+
+    THROW;
+END CATCH;</code></pre>
+<p>For this specific purpose, the following check also works:</p>
+<pre><code>BEGIN CATCH
+    IF XACT_STATE() &lt;&gt; 0
+        ROLLBACK TRANSACTION;
+
+    THROW;
+END CATCH;</code></pre>
+<p>Both checks establish whether a transaction exists before issuing a full rollback. You do not need <code>XACT_STATE()</code> merely to perform that full rollback.</p>
+<p><code>XACT_STATE()</code> becomes valuable when the code must decide <em>what it is safe or legal to do</em> with the transaction:</p>
+<table>
+<tr><th>Situation</th><th>@@TRANCOUNT tells you</th><th>XACT_STATE() tells you</th><th>What you can do</th></tr>
+<tr><td>No active transaction</td><td>0</td><td>0</td><td>No transaction action is needed.</td></tr>
+<tr><td>Active, committable transaction</td><td>Greater than 0</td><td>1</td><td>You may commit, fully roll back, or roll back to a savepoint.</td></tr>
+<tr><td>Active, uncommittable transaction</td><td>Greater than 0</td><td>-1</td><td>You cannot commit or roll back to a savepoint; perform a full rollback.</td></tr>
+</table>
+<h4>Why this matters with savepoints</h4>
+<p>Imagine a stored procedure is called inside a transaction started by its caller. The procedure creates a savepoint so it can undo only its own work if an error occurs.</p>
+<pre><code>BEGIN CATCH
+    IF XACT_STATE() = 1
+    BEGIN
+        -- The transaction is committable.
+        -- If this procedure created the savepoint,
+        -- it can roll back only its own work.
+        ROLLBACK TRANSACTION ProcedureSave;
+    END
+    ELSE IF XACT_STATE() = -1
+    BEGIN
+        -- The transaction is uncommittable.
+        -- Savepoint rollback is not allowed.
+        -- A full rollback is required.
+        ROLLBACK TRANSACTION;
+    END;
+
+    THROW;
+END CATCH;</code></pre>
+<p>A check of <code>@@TRANCOUNT &gt; 0</code> would tell you that a transaction exists, but it would not tell you whether savepoint rollback is allowed. That is the practical advantage of <code>XACT_STATE()</code>.</p>
+<div class="callout good"><strong>Remember this:</strong><ul>
+<li>Use <code>@@TRANCOUNT</code> to count transaction nesting levels and to check whether a transaction exists.</li>
+<li>Use <code>XACT_STATE()</code> to determine whether the transaction is committable.</li>
+<li>If your only error-handling action is a full rollback, <code>IF @@TRANCOUNT &gt; 0 ROLLBACK</code> is sufficient.</li>
+<li>If you need to choose between committing, rolling back to a savepoint, or fully rolling back, use <code>XACT_STATE()</code>.</li>
+<li><code>SET XACT_ABORT ON</code> does not make <code>XACT_STATE()</code> redundant; it changes error behavior, while <code>XACT_STATE()</code> reports the actual transaction state.</li>
+</ul></div>
+
+<h3>Stored procedures and transaction ownership</h3>
+<p>A reusable procedure may be called either by itself or from a caller that already started a transaction. A common design is to start and commit a transaction only when the procedure owns it, and otherwise use a savepoint for partial rollback. This is an advanced pattern: distributed transactions and uncommittable transactions need additional handling.</p>
+<pre><code>DECLARE @StartedTran bit = 0;
+
+BEGIN TRY
+    IF @@TRANCOUNT = 0
+    BEGIN
+        BEGIN TRANSACTION;
+        SET @StartedTran = 1;
+    END
+    ELSE
+    BEGIN
+        SAVE TRANSACTION ProcedureSave;
+    END;
+
+    -- Perform procedure work here
+
+    IF @StartedTran = 1
+        COMMIT TRANSACTION;
+END TRY
+BEGIN CATCH
+    IF XACT_STATE() = -1
+    BEGIN
+        -- A doomed transaction can only be fully rolled back.
+        IF @@TRANCOUNT > 0
+            ROLLBACK TRANSACTION;
+    END
+    ELSE IF XACT_STATE() = 1
+    BEGIN
+        IF @StartedTran = 1
+            ROLLBACK TRANSACTION;
+        ELSE
+            ROLLBACK TRANSACTION ProcedureSave;
+    END;
+
+    THROW;
+END CATCH;</code></pre>
+<div class="callout warning"><strong>Design caution:</strong> This is an illustrative pattern, not a universal drop-in template. If the procedure did not start the outer transaction, a full rollback can undo the caller's work. A savepoint rollback is only possible while the transaction remains committable. A procedure should document its transaction behavior.</div>
+</section>
+
+<section class="section" id="isolation">
+<h2>11. Isolation Levels in SQL Server</h2>
+<p>Isolation levels control how a transaction is affected by changes made by other concurrent transactions. They are a trade-off between concurrency and consistency.</p>
+<h3>Common concurrency problems</h3>
+<table>
+<tr><th>Problem</th><th>What happens</th></tr>
+<tr><td><strong>Dirty read</strong></td><td>A transaction reads data written by another transaction that has not committed. The other transaction may roll back.</td></tr>
+<tr><td><strong>Non-repeatable read</strong></td><td>A transaction reads the same row twice and gets different committed values because another transaction updated or deleted it between reads.</td></tr>
+<tr><td><strong>Phantom read</strong></td><td>Repeating a range query returns additional or fewer rows because another transaction inserted or deleted rows matching the range.</td></tr>
+<tr><td><strong>Lost update</strong></td><td>Concurrent updates overwrite one another in a way that loses an earlier change. Application patterns and locking/isolation choices can prevent this.</td></tr>
+</table>
+<h3>SQL Server isolation levels</h3>
+<table>
+<tr><th>Isolation level</th><th>Dirty reads?</th><th>Non-repeatable reads?</th><th>Phantoms?</th><th>General behavior</th></tr>
+<tr><td><code>READ UNCOMMITTED</code></td><td>Yes</td><td>Yes</td><td>Yes</td><td>Lowest isolation. Can read uncommitted changes; similar to using NOLOCK for reads.</td></tr>
+<tr><td><code>READ COMMITTED</code></td><td>No</td><td>Yes</td><td>Yes</td><td>SQL Server default. Prevents dirty reads. Uses locks or row versioning depending on READ_COMMITTED_SNAPSHOT configuration.</td></tr>
+<tr><td><code>REPEATABLE READ</code></td><td>No</td><td>No</td><td>Yes</td><td>Shared locks on rows read are held until transaction completion, but new qualifying rows may appear.</td></tr>
+<tr><td><code>SERIALIZABLE</code></td><td>No</td><td>No</td><td>No</td><td>Strongest lock-based isolation. Uses key-range locking to prevent qualifying inserts into ranges read.</td></tr>
+<tr><td><code>SNAPSHOT</code></td><td>No</td><td>No</td><td>No, for the transaction's snapshot</td><td>Reads a transactionally consistent row-versioned snapshot. Requires ALLOW_SNAPSHOT_ISOLATION to be enabled.</td></tr>
+</table>
+<div class="callout note"><strong>Important distinction:</strong> READ COMMITTED can use row versioning when READ_COMMITTED_SNAPSHOT is enabled. SNAPSHOT is a separate isolation level and requires ALLOW_SNAPSHOT_ISOLATION. These database options are not the same thing.</div>
+<h3>Set the isolation level</h3>
+<pre><code>SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+
+BEGIN TRANSACTION;
+
+SELECT *
+FROM dbo.Employees
+WHERE DepartmentId = 10;
+
+COMMIT TRANSACTION;</code></pre>
+<p>Other examples:</p>
+<pre><code>SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+SET TRANSACTION ISOLATION LEVEL SNAPSHOT;</code></pre>
+<h3>NOLOCK / READ UNCOMMITTED</h3>
+<p><code>WITH (NOLOCK)</code> is equivalent to allowing read-uncommitted behavior for that table reference. It may reduce reader/writer blocking, but it can return dirty, missing, duplicated, or otherwise inconsistent results while data is changing. It does not mean “no locks at all”; schema stability locks can still be taken.</p>
+<div class="callout warning"><strong>Use carefully:</strong> NOLOCK is not a general performance fix. Avoid it when the query must return reliable financial, eligibility, or other business-critical data.</div>
+</section>
+
+<section class="section" id="deadlocks">
+<h2>12. Deadlocks</h2>
+<p>A deadlock occurs when two or more sessions are each waiting for resources held by another session in the cycle. None of the sessions in the cycle can proceed without intervention.</p>
+<h3>Simple example</h3>
+<ul>
+<li>Session A updates Row 1 and then requests Row 2.</li>
+<li>Session B updates Row 2 and then requests Row 1.</li>
+<li>Each session holds a lock the other needs, creating a cycle.</li>
+</ul>
+<p>SQL Server's deadlock monitor detects the cycle and chooses a victim session to terminate/rollback so the other session can continue. The victim typically receives error 1205.</p>
+<h3>How to reduce deadlocks</h3>
+<ul>
+<li>Access tables and rows in a consistent order across procedures.</li>
+<li>Keep transactions short; do not wait for user input or perform unrelated work while holding locks.</li>
+<li>Use suitable indexes so statements touch fewer rows and hold locks for less time.</li>
+<li>Choose an appropriate isolation level and avoid unnecessarily restrictive locking.</li>
+<li>Consider whether a set-based operation can replace many separate statements.</li>
+<li>Handle error 1205 in the application or procedure and retry the whole transaction when appropriate, with a bounded retry policy and a short delay.</li>
+</ul>
+<div class="callout warning"><strong>Important:</strong> A deadlock is different from ordinary blocking. Blocking may resolve when the blocking session commits or rolls back; a deadlock is a circular wait that SQL Server breaks by selecting a victim.</div>
+<h3>Deadlock vs. blocking</h3>
+<table>
+<tr><th>Blocking</th><th>Deadlock</th></tr>
+<tr><td>One session waits for a resource held by another.</td><td>Sessions form a circular chain of waits.</td></tr>
+<tr><td>May clear when the blocking transaction finishes.</td><td>SQL Server detects the cycle and chooses a victim.</td></tr>
+<tr><td>Often investigated through active requests and waiting tasks.</td><td>Often investigated using the deadlock graph captured by Extended Events.</td></tr>
+</table>
+</section>
+
+<section class="section" id="extended-events">
+<h2>13. Extended Events in SSMS</h2>
+<p>Extended Events is SQL Server's lightweight event infrastructure for monitoring and troubleshooting database activity. It can capture events such as deadlocks, errors, long-running statements, and waits, depending on the events and filters configured.</p>
+<h3>Using the built-in system_health session</h3>
+<p>SQL Server includes a system_health Extended Events session on supported editions/versions. It commonly captures useful diagnostic information, including deadlock reports. In SSMS:</p>
+<ol>
+<li>Expand <strong>Management → Extended Events → Sessions</strong>.</li>
+<li>Find <code>system_health</code>.</li>
+<li>Right-click and choose <strong>Watch Live Data</strong>, or inspect its event-file target.</li>
+<li>Filter for <code>xml_deadlock_report</code> to locate deadlock graphs.</li>
+<li>Open the deadlock graph to inspect the participating sessions, statements, resources, and victim.</li>
+</ol>
+<h3>Create a focused session in SSMS</h3>
+<ol>
+<li>Open <strong>Management → Extended Events → Sessions</strong>.</li>
+<li>Right-click Sessions and select <strong>New Session</strong> (or New Session Wizard).</li>
+<li>Choose the events relevant to the investigation, such as <code>xml_deadlock_report</code> or selected error events.</li>
+<li>Add filters to limit captured events where appropriate.</li>
+<li>Choose a target, commonly an event file for later analysis.</li>
+<li>Start the session and review the captured events.</li>
+</ol>
+<div class="callout note"><strong>Good practice:</strong> Capture only the events and data needed, apply useful filters, and choose retention settings carefully. Broad, high-volume tracing can create overhead and large files.</div>
+</section>
+
+<section class="section" id="dmvs">
+<h2>14. DMVs (Dynamic Management Views)</h2>
+<p>Dynamic Management Views expose SQL Server internal state and performance information. They are useful for investigating active requests, blocking, waits, sessions, and resource usage.</p>
+<p>Many server-scoped DMVs require appropriate server permissions. The exact permission depends on SQL Server version and the DMV; use least-privilege access and check the documentation for the environment.</p>
+<h3>Find requests that are currently blocked</h3>
+<pre><code>SELECT *
+FROM sys.dm_exec_requests
+WHERE blocking_session_id &lt;&gt; 0;</code></pre>
+<p><code>blocking_session_id</code> identifies the session that is blocking the request. A value of 0 means the request is not currently blocked by another session. Negative values can have special meanings and should not be interpreted as ordinary session IDs.</p>
+<h3>Inspect waiting tasks</h3>
+<pre><code>SELECT
+    session_id,
+    wait_duration_ms,
+    wait_type,
+    blocking_session_id
+FROM sys.dm_os_waiting_tasks
+WHERE blocking_session_id IS NOT NULL;</code></pre>
+<p>This helps identify tasks waiting on resources and, when available, the session blocking them. It is a point-in-time view; blocking may change quickly.</p>
+<h3>Useful DMV queries</h3>
+<h4>Active requests with SQL text</h4>
+<pre><code>SELECT
+    r.session_id,
+    r.status,
+    r.command,
+    r.wait_type,
+    r.wait_time,
+    r.blocking_session_id,
+    DB_NAME(r.database_id) AS database_name,
+    st.text AS sql_text
+FROM sys.dm_exec_requests AS r
+CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) AS st
+WHERE r.session_id &lt;&gt; @@SPID
+ORDER BY r.wait_time DESC;</code></pre>
+<h4>Sessions and login information</h4>
+<pre><code>SELECT
+    session_id,
+    login_name,
+    host_name,
+    program_name,
+    status
+FROM sys.dm_exec_sessions
+WHERE is_user_process = 1;</code></pre>
+<h4>Current waiting tasks</h4>
+<pre><code>SELECT
+    session_id,
+    wait_type,
+    wait_duration_ms,
+    resource_description,
+    blocking_session_id
+FROM sys.dm_os_waiting_tasks
+ORDER BY wait_duration_ms DESC;</code></pre>
+<div class="callout warning"><strong>Operational caution:</strong> DMV results are transient snapshots, and wait statistics may be cumulative. Avoid immediately killing a session based only on one query result. First identify the blocking chain, the transaction involved, and the business impact.</div>
+</section>
+
+<section class="section" id="revision">
+<h2>15. Quick Revision & Interview Key Takeaways</h2>
+<h3>Transactions and savepoints</h3>
+<ul>
+<li>A transaction is a logical unit of work: commit it or roll back its changes.</li>
+<li>SQL Server does not support true independently manageable nested transactions.</li>
+<li>Each <code>BEGIN TRANSACTION</code> increments <code>@@TRANCOUNT</code>.</li>
+<li>Each <code>COMMIT</code> decrements <code>@@TRANCOUNT</code>; changes are committed when it reaches zero.</li>
+<li>A full <code>ROLLBACK</code> resets <code>@@TRANCOUNT</code> to zero.</li>
+<li><code>SAVE TRANSACTION</code> creates a savepoint and does not change <code>@@TRANCOUNT</code>.</li>
+<li>You can roll back to a savepoint, but you cannot commit a savepoint.</li>
+</ul>
+<h3>Error handling</h3>
+<ul>
+<li>Use <code>TRY...CATCH</code> to handle qualifying run-time errors.</li>
+<li>Use <code>ERROR_NUMBER()</code>, <code>ERROR_MESSAGE()</code>, <code>ERROR_SEVERITY()</code>, <code>ERROR_STATE()</code>, <code>ERROR_LINE()</code>, and <code>ERROR_PROCEDURE()</code> inside CATCH to inspect an error.</li>
+<li>Use <code>THROW;</code> in CATCH to rethrow the original error.</li>
+<li><code>XACT_STATE()</code> tells you whether a transaction is active and committable.</li>
+<li><code>SET XACT_ABORT ON</code> causes many run-time errors to terminate and roll back the current transaction.</li>
+<li>Do not assume every error automatically rolls back a transaction.</li>
+</ul>
+<h3>Concurrency and troubleshooting</h3>
+<ul>
+<li>Isolation levels control the trade-off between consistency and concurrency.</li>
+<li>READ COMMITTED is SQL Server's default isolation level unless changed for the session.</li>
+<li>NOLOCK permits dirty reads and can produce inconsistent results.</li>
+<li>Blocking is a wait; a deadlock is a circular wait that SQL Server breaks by selecting a victim.</li>
+<li>Extended Events can capture deadlock graphs and other diagnostic events.</li>
+<li>DMVs such as <code>sys.dm_exec_requests</code> and <code>sys.dm_os_waiting_tasks</code> help investigate active requests and blocking.</li>
+</ul>
+<h3>Questions to test your understanding</h3>
+<ol>
+<li>What happens to <code>@@TRANCOUNT</code> after two BEGIN statements and one COMMIT?</li>
+<li>Does a full ROLLBACK undo only the most recent nested BEGIN?</li>
+<li>What is the difference between <code>@@TRANCOUNT</code> and <code>XACT_STATE()</code>?</li>
+<li>Can you commit a savepoint? What does rolling back to one do?</li>
+<li>What is the difference between a dirty read and a non-repeatable read?</li>
+<li>Which isolation level prevents phantom reads using locking?</li>
+<li>How does a deadlock differ from blocking?</li>
+<li>Which SQL Server error functions can you use inside CATCH?</li>
+<li>Why might a transaction need a full rollback after <code>XACT_STATE()</code> returns -1?</li>
+<li>Can a transaction be committable inside CATCH? What is the difference between checking @@TRANCOUNT and XACT_STATE() before a rollback to a savepoint?</li>
+<li>Which DMV query would you start with to find requests blocked by another session?</li>
+</ol>
+<div class="callout good"><strong>Core takeaway:</strong> Transactions protect the integrity of related changes; error handling determines what happens when work fails; isolation controls how concurrent work interacts; and Extended Events plus DMVs help diagnose runtime behavior.</div>
+</section>
+
+<section class="section">
+<h2>Further study notes</h2>
+<p>This document consolidates the two notes files you supplied. The original HTML focused on transaction mechanics and savepoints; the text notes added error severity and error functions, isolation levels, deadlocks, Extended Events, and DMVs. The explanations and examples have been expanded to connect those topics into a practical SQL Server reference.</p>
+<p class="small">Examples are illustrative. Table names, columns, permissions, database options, and production error-handling policies should be adapted to the actual database environment.</p>
+</section>
+</main>
+<footer>SQL Server Study Notes · Transactions, Error Handling & Concurrency</footer>
+</body>
+</html>
