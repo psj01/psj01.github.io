@@ -585,6 +585,46 @@ END CATCH;</code></pre>
 <tr><td><code>SNAPSHOT</code></td><td>No</td><td>No</td><td>No, for the transaction's snapshot</td><td>Reads a transactionally consistent row-versioned snapshot. Requires ALLOW_SNAPSHOT_ISOLATION to be enabled.</td></tr>
 </table>
 <div class="callout note"><strong>Important distinction:</strong> READ COMMITTED can use row versioning when READ_COMMITTED_SNAPSHOT is enabled. SNAPSHOT is a separate isolation level and requires ALLOW_SNAPSHOT_ISOLATION. These database options are not the same thing.</div>
+<h3>Important: Isolation level is a connection (session) setting</h3>
+<p><code>SET TRANSACTION ISOLATION LEVEL</code> changes the isolation level for the <strong>current connection/session</strong>. It does not change a setting for the entire database.</p>
+<ul>
+<li>Two connections can connect to the same database and use different isolation levels at the same time.</li>
+<li>Changing the isolation level on Connection A does not change the isolation level on Connection B.</li>
+<li>The setting applies to statements executed on that connection and remains in effect for that connection until it is changed again or the connection is closed.</li>
+<li>A new, independent SQL Server connection starts at <code>READ COMMITTED</code> by default, unless the connection or application sets another level.</li>
+</ul>
+<h4>Example: two connections, same database, different isolation levels</h4>
+<pre><code>-- Run in Connection A
+USE YourDatabase;
+SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+
+SELECT @@SPID AS SessionId;
+DBCC USEROPTIONS; -- Look for the isolation level</code></pre>
+<pre><code>-- Run in Connection B (a separate query window/connection)
+USE YourDatabase;
+-- This connection remains at its own default: READ COMMITTED,
+-- unless you change it separately.
+
+SELECT @@SPID AS SessionId;
+DBCC USEROPTIONS; -- Look for the isolation level</code></pre>
+<p>Both connections are working with the same database, but the isolation-level setting belongs to each session—not to the database. You can inspect the current session's setting with <code>DBCC USEROPTIONS</code>.</p>
+<div class="callout warning"><strong>Connection-pooling caution:</strong> Applications often reuse physical SQL connections through connection pooling. An isolation level set on a connection can remain in effect when that connection is returned to the pool. Do not assume that opening a new logical connection automatically means the session has returned to the default isolation level. Applications should set the required isolation level explicitly and manage/reset connection state appropriately.</div>
+<h3>Do not confuse this with database-level snapshot options</h3>
+<p>Although the isolation level selected by <code>SET TRANSACTION ISOLATION LEVEL</code> is session-scoped, SQL Server also has separate <strong>database-level options</strong> that enable row-versioning behavior:</p>
+<ul>
+<li><code>READ_COMMITTED_SNAPSHOT</code> (RCSI): when ON, connections using <code>READ COMMITTED</code> use row versioning rather than traditional shared-locking behavior for reads. It changes how <code>READ COMMITTED</code> works in that database; it does not set every connection to a different named isolation level.</li>
+<li><code>ALLOW_SNAPSHOT_ISOLATION</code>: when ON, it permits sessions to choose the <code>SNAPSHOT</code> isolation level. A session still has to request it with <code>SET TRANSACTION ISOLATION LEVEL SNAPSHOT</code> (or through the application API).</li>
+</ul>
+<pre><code>-- Database-level configuration (requires appropriate permissions)
+ALTER DATABASE YourDatabase
+SET READ_COMMITTED_SNAPSHOT ON;
+
+ALTER DATABASE YourDatabase
+SET ALLOW_SNAPSHOT_ISOLATION ON;
+
+-- Session-level choice (run on the connection that needs it)
+SET TRANSACTION ISOLATION LEVEL SNAPSHOT;</code></pre>
+<div class="callout note"><strong>Easy way to remember:</strong> <code>SET TRANSACTION ISOLATION LEVEL</code> = “What isolation behavior should this connection use?” Database options such as <code>READ_COMMITTED_SNAPSHOT</code> and <code>ALLOW_SNAPSHOT_ISOLATION</code> = “What row-versioning capabilities/behavior are enabled for this database?”</div>
 <h3>Set the isolation level</h3>
 <pre><code>SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 
